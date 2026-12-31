@@ -442,8 +442,15 @@ LUA_API lua_Unsigned lua_rawlen (lua_State *L, int idx) {
     case LUA_VUSERDATA: return cast(lua_Unsigned, uvalue(o)->len);
     case LUA_VTABLE: {
       lua_Unsigned res;
+      Table *t;
       lua_lock(L);
-      res = luaH_getn(L, hvalue(o));
+
+      t = hvalue(o);
+
+      if (t->lazy != NULL)
+        luaV_populatelazy(L, t);
+
+      res = luaH_getn(L, t);
       lua_unlock(L);
       return res;
     }
@@ -762,6 +769,9 @@ LUA_API void lua_setreadonly (lua_State *L, int idx, int enabled)
   lua_lock(L);
   t = gettable(L, idx);
 
+  if (!enabled && (*t).lazy != NULL)
+    luaG_runerror(L, "cannot make a lazy table writable");
+
   if (enabled)
     setreadonly(t);
   else
@@ -779,6 +789,43 @@ LUA_API int lua_getreadonly (lua_State *L, int idx)
   return res;
 }
 
+LUA_API void lua_setlazyfield (lua_State *L, int idx)
+{
+  Table *t;
+  TValue v;
+  lua_lock(L);
+  api_checkpop(L, 2);
+  t = gettable(L, idx);
+
+  if (!isreadonly(t))
+    luaG_runerror(L, "lazy table must be read only");
+
+  if (!ttisfunction(s2v((*L).top.p - 1)))
+    luaG_runerror(L, "lazy field callback must be a function");
+
+  if (ttisnil(s2v((*L).top.p - 2)))
+    luaG_runerror(L, "table index is nil");
+
+  if (ttisfloat(s2v((*L).top.p - 2)) && luai_numisnan(fltvalue(s2v((*L).top.p - 2))))
+    luaG_runerror(L, "table index is NaN");
+
+  if (!tagisempty(luaH_get(t, s2v((*L).top.p - 2), &v)) ||
+      ((*t).lazy != NULL && !tagisempty(luaH_get((*t).lazy, s2v((*L).top.p - 2), &v))))
+    luaG_runerror(L, "lazy field already exists");
+
+  if ((*t).lazy == NULL)
+  {
+    (*t).lazy = luaH_new(L);
+    luaC_objbarrier(L, t, (*t).lazy);
+  }
+
+  luaH_set(L, (*t).lazy, s2v((*L).top.p - 2), s2v((*L).top.p - 1));
+  luaC_barrierback(L, obj2gco((*t).lazy), s2v((*L).top.p - 1));
+  (*L).top.p -= 2;
+
+  luaC_checkGC(L);
+  lua_unlock(L);
+}
 
 LUA_API int lua_rawget (lua_State *L, int idx) {
   Table *t;
@@ -787,6 +834,10 @@ LUA_API int lua_rawget (lua_State *L, int idx) {
   api_checkpop(L, 1);
   t = gettable(L, idx);
   tag = luaH_get(t, s2v(L->top.p - 1), s2v(L->top.p - 1));
+
+  if (tagisempty(tag) && t->lazy != NULL)
+    tag = luaV_getlazy(L, t, s2v(L->top.p - 1), L->top.p - 1);
+
   L->top.p--;  /* pop key */
   return finishrawget(L, tag);
 }
@@ -798,6 +849,14 @@ LUA_API int lua_rawgeti (lua_State *L, int idx, lua_Integer n) {
   lua_lock(L);
   t = gettable(L, idx);
   luaH_fastgeti(t, n, s2v(L->top.p), tag);
+
+  if (tagisempty(tag) && t->lazy != NULL)
+  {
+    TValue k;
+    setivalue(&k, n);
+    tag = luaV_getlazy(L, t, &k, L->top.p);
+  }
+
   return finishrawget(L, tag);
 }
 
@@ -805,10 +864,17 @@ LUA_API int lua_rawgeti (lua_State *L, int idx, lua_Integer n) {
 LUA_API int lua_rawgetp (lua_State *L, int idx, const void *p) {
   Table *t;
   TValue k;
+  lu_byte tag;
   lua_lock(L);
   t = gettable(L, idx);
   setpvalue(&k, cast_voidp(p));
-  return finishrawget(L, luaH_get(t, &k, s2v(L->top.p)));
+
+  tag = luaH_get(t, &k, s2v(L->top.p));
+
+  if (tagisempty(tag) && t->lazy != NULL)
+    tag = luaV_getlazy(L, t, &k, L->top.p);
+
+  return finishrawget(L, tag);
 }
 
 
@@ -1305,6 +1371,10 @@ LUA_API int lua_next (lua_State *L, int idx) {
   lua_lock(L);
   api_checkpop(L, 1);
   t = gettable(L, idx);
+
+  if (t->lazy != NULL)
+    luaV_populatelazy(L, t);
+
   more = luaH_next(L, t, L->top.p - 1);
   if (more)
     api_incr_top(L);

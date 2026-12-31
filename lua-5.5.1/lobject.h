@@ -782,6 +782,7 @@ typedef struct Table {
   Value *array;  /* array part */
   Node *node;
   struct Table *metatable;
+  struct Table *lazy; // Lazy population metadata
   GCObject *gclist;
 } Table;
 

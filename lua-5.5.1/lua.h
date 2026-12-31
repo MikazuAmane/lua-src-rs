@@ -288,6 +288,7 @@ LUA_API int   (lua_setiuservalue) (lua_State *L, int idx, int n);
 
 LUA_API void (lua_setreadonly) (lua_State *L, int idx, int enabled);
 LUA_API int (lua_getreadonly) (lua_State *L, int idx);
+LUA_API void (lua_setlazyfield) (lua_State *L, int idx);
 
 /*
 ** 'load' and 'call' functions (load and run Lua code)

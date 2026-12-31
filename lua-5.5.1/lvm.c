@@ -284,6 +284,127 @@ static int floatforloop (lua_State *L, StkId ra) {
     return 0;  /* finish the loop */
 }
 
+static void populatelazyfield(lua_State *L, void *ud)
+{
+  ptrdiff_t base = *(ptrdiff_t *)ud;
+  StkId roots = restorestack(L, base);
+  Table *t = hvalue(s2v(roots));
+
+  setobjs2s(L, (*L).top.p, roots + 3);
+  setobjs2s(L, (*L).top.p + 1, roots);
+  setobjs2s(L, (*L).top.p + 2, roots + 2);
+
+  (*L).top.p += 3;
+
+  luaD_callnoyield(L, (*L).top.p - 3, 1);
+
+  // Callback may have relocated the stack
+  roots = restorestack(L, base);
+
+  if (!ttisnil(s2v(roots + 4)))
+  {
+    luaH_set(L, t, s2v(roots + 2), s2v(roots + 4));
+    invalidateTMcache(t);
+    luaC_barrierback(L, obj2gco(t), s2v(roots + 4));
+  }
+}
+
+// Populate a lazy field. False entry means population is in progress. Restore callback if population fails
+lu_byte luaV_getlazy(lua_State *L, Table *t, const TValue *key, StkId val)
+{
+  TValue callback, k, pending;
+  Table *lazy = (*t).lazy;
+  ptrdiff_t base, result;
+  StkId roots;
+  TStatus status;
+  lu_byte tag;
+
+  if (lazy == NULL || tagisempty(luaH_get(lazy, key, &callback)))
+    return LUA_VABSTKEY;
+
+  if (ttisfalse(&callback))
+    luaG_runerror(L, "recursive lazy table population");
+  
+  lua_assert(ttisfunction(&callback));
+
+  setobj(L, &k, key);
+  result = savestack(L, val);
+
+  luaD_checkstack(L, 4);
+
+  base = savestack(L, (*L).top.p);
+  roots = (*L).top.p;
+
+  sethvalue2s(L, roots, t);
+  sethvalue2s(L, roots + 1, lazy);
+  setobj2s(L, roots + 2, &k);
+  setobj2s(L, roots + 3, &callback);
+
+  (*L).top.p += 4;
+
+  // False as a sentinel to detect recursive
+  setbfvalue(&pending);
+  luaH_set(L, lazy, &k, &pending);
+
+  status = luaD_pcall(L, populatelazyfield, &base, savestack(L, (*L).top.p), (*L).errfunc);
+
+  roots = restorestack(L, base);
+
+  if (status != LUA_OK)
+  {
+    luaH_set(L, lazy, s2v(roots + 2), s2v(roots + 3));
+    luaC_barrierback(L, obj2gco(lazy), s2v(roots + 3));
+
+    luaD_throw(L, status);
+  }
+
+  setnilvalue(&pending);
+  luaH_set(L, lazy, s2v(roots + 2), &pending);
+
+  tag = ttypetag(s2v(roots + 4));
+
+  if (!tagisempty(tag))
+    setobjs2s(L, restorestack(L, result), roots + 4);
+
+  setnilvalue2s((*L).top.p);
+
+  if (!luaH_next(L, lazy, (*L).top.p))
+    (*t).lazy = NULL;
+
+  (*L).top.p = roots;
+
+  return tag;
+}
+
+void luaV_populatelazy(lua_State *L, Table *t)
+{
+  if ((*t).lazy == NULL)
+    return;
+
+  sethvalue2s(L, (*L).top.p, t);
+  (*L).top.p++;
+
+  while ((*t).lazy != NULL)
+  {
+    luaD_checkstack(L, 2);
+
+    setnilvalue2s((*L).top.p);
+
+    if (!luaH_next(L, (*t).lazy, (*L).top.p))
+    {
+      (*t).lazy = NULL;
+      break;
+    }
+
+    (*L).top.p += 2;
+
+    luaV_getlazy(L, t, s2v((*L).top.p - 2), (*L).top.p - 1);
+
+    (*L).top.p -= 2;
+  }
+
+  (*L).top.p--;
+}
 
 /*
 ** Finish the table access 'val = t[key]' and return the tag of the result.
@@ -292,6 +413,10 @@ lu_byte luaV_finishget (lua_State *L, const TValue *t, TValue *key,
                                       StkId val, lu_byte tag) {
   int loop;  /* counter to avoid infinite loops */
   const TValue *tm;  /* metamethod */
+
+  ptrdiff_t top = savestack(L, (*L).top.p);
+  ptrdiff_t result = savestack(L, val);
+
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
     if (tag == LUA_VNOTABLE) {  /* 't' is not a table? */
       lua_assert(!ttistable(t));
@@ -301,21 +426,51 @@ lu_byte luaV_finishget (lua_State *L, const TValue *t, TValue *key,
       /* else will try the metamethod */
     }
     else {  /* 't' is a table */
+      if (hvalue(t)->lazy != NULL)
+      {
+        StkId roots = restorestack(L, top);
+        setobj2s(L, roots, t);
+        setobj2s(L, roots + 1, key);
+        L->top.p = roots + 3;
+        setnilvalue2s(roots + 2);
+        luaD_checkstack(L, 3);
+        roots = restorestack(L, top);
+
+        tag = luaV_getlazy(L, hvalue(s2v(roots)), s2v(roots + 1), roots + 2);
+        roots = restorestack(L, top);
+        val = restorestack(L, result);
+
+        if (!tagisempty(tag))
+        {
+          setobjs2s(L, val, roots + 2);
+          L->top.p = roots;
+          return tag;
+        }
+
+        t = s2v(roots);
+        key = s2v(roots + 1);
+      }
+
       tm = fasttm(L, hvalue(t)->metatable, TM_INDEX);  /* table's metamethod */
       if (tm == NULL) {  /* no metamethod? */
         setnilvalue2s(val);  /* result is nil */
+        L->top.p = restorestack(L, top);
         return LUA_VNIL;
       }
       /* else will try the metamethod */
     }
     if (ttisfunction(tm)) {  /* is metamethod a function? */
       tag = luaT_callTMres(L, tm, t, key, val);  /* call it */
+      L->top.p = restorestack(L, top);
       return tag;  /* return tag of the result */
     }
     t = tm;  /* else try to access 'tm[key]' */
     luaV_fastget(t, key, s2v(val), luaH_get, tag);
     if (!tagisempty(tag))
+    {
+      L->top.p = restorestack(L, top);
       return tag;  /* done */
+    }
     /* else repeat (tail call 'luaV_finishget') */
   }
   luaG_runerror(L, "'__index' chain too long; possible loop");
@@ -745,6 +900,14 @@ void luaV_objlen (lua_State *L, StkId ra, const TValue *rb) {
       Table *h = hvalue(rb);
       tm = fasttm(L, h->metatable, TM_LEN);
       if (tm) break;  /* metamethod? break switch to call it */
+
+      if (h->lazy != NULL)
+      {
+        ptrdiff_t result = savestack(L, ra);
+        luaV_populatelazy(L, h);
+        ra = restorestack(L, result);
+      }
+
       setivalue(s2v(ra), l_castU2S(luaH_getn(L, h)));  /* else primitive len */
       return;
     }

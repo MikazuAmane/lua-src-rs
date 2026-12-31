@@ -607,6 +607,8 @@ static int getmode (global_State *g, Table *h) {
 
 static l_mem traversetable (global_State *g, Table *h) {
   markobjectN(g, h->metatable);
+  markobjectN(g, h->lazy);
+
   switch (getmode(g, h)) {
     case 0:  /* not weak */
       traversestrongtable(g, h);
