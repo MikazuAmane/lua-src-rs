@@ -338,6 +338,8 @@ void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
     const TValue *tm;  /* '__newindex' metamethod */
     if (hres != HNOTATABLE) {  /* is 't' a table? */
       Table *h = hvalue(t);  /* save 't' table */
+      if (l_unlikely(isreadonly(h)))
+        luaG_runerror(L, "cannot modify a read only table");
       tm = fasttm(L, h->metatable, TM_NEWINDEX);  /* get metamethod */
       if (tm == NULL) {  /* no metamethod? */
         sethvalue2s(L, L->top.p, h);  /* anchor 't' */
@@ -366,6 +368,8 @@ void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
       hres = HNOTATABLE;
     else {
       Table *h = hvalue(t);  /* next call can change the value at 't' */
+      if (l_unlikely(isreadonly(h)))
+        luaG_runerror(L, "cannot modify a read only table");
       hres = luaH_pset(h, key, val);
       if (hres == HOK) {
         luaC_barrierback(L, obj2gco(h), val);  /* luaV_finishfastset */
@@ -1909,6 +1913,8 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         unsigned n = cast_uint(GETARG_vB(i));
         unsigned last = cast_uint(GETARG_vC(i));
         Table *h = hvalue(s2v(ra));
+        if (l_unlikely(isreadonly(h)))
+          halfProtect(luaG_runerror(L, "cannot modify a read only table"));
         if (n == 0)
           n = cast_uint(L->top.p - ra) - 1;  /* get up to the top */
         else

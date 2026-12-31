@@ -36,6 +36,13 @@
 #define setdummy(t)		((t)->flags |= BITDUMMY)
 
 
+// Bit BITREADONLY set in flags means the table can't be modified
+#define BITREADONLY (1 << 7)
+#define NOTBITREADONLY cast_byte(~BITREADONLY)
+#define isreadonly(t) ((t)->flags & BITREADONLY)
+
+#define setreadonly(t) ((t)->flags |= BITREADONLY)
+#define setwriteable(t) ((t)->flags &= NOTBITREADONLY)
 
 /* allocated size for hash nodes */
 #define allocsizenode(t)	(isdummy(t) ? 0 : sizenode(t))

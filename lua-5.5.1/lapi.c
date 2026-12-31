@@ -756,6 +756,29 @@ l_sinline Table *gettable (lua_State *L, int idx) {
   return hvalue(t);
 }
 
+LUA_API void lua_setreadonly (lua_State *L, int idx, int enabled)
+{
+  Table *t;
+  lua_lock(L);
+  t = gettable(L, idx);
+
+  if (enabled)
+    setreadonly(t);
+  else
+    setwriteable(t);
+
+  lua_unlock(L);
+}
+
+LUA_API int lua_getreadonly (lua_State *L, int idx)
+{
+  int res;
+  lua_lock(L);
+  res = isreadonly(gettable(L, idx)) != 0;
+  lua_unlock(L);
+  return res;
+}
+
 
 LUA_API int lua_rawget (lua_State *L, int idx) {
   Table *t;
@@ -929,6 +952,8 @@ static void aux_rawset (lua_State *L, int idx, TValue *key, int n) {
   lua_lock(L);
   api_checkpop(L, n);
   t = gettable(L, idx);
+  if (l_unlikely(isreadonly(t)))
+    luaG_runerror(L, "cannot modify a read only table");
   luaH_set(L, t, key, s2v(L->top.p - 1));
   invalidateTMcache(t);
   luaC_barrierback(L, obj2gco(t), s2v(L->top.p - 1));
@@ -954,6 +979,8 @@ LUA_API void lua_rawseti (lua_State *L, int idx, lua_Integer n) {
   lua_lock(L);
   api_checkpop(L, 1);
   t = gettable(L, idx);
+  if (l_unlikely(isreadonly(t)))
+    luaG_runerror(L, "cannot modify a read only table");
   luaH_setint(L, t, n, s2v(L->top.p - 1));
   luaC_barrierback(L, obj2gco(t), s2v(L->top.p - 1));
   L->top.p--;
@@ -975,6 +1002,8 @@ LUA_API int lua_setmetatable (lua_State *L, int objindex) {
   }
   switch (ttype(obj)) {
     case LUA_TTABLE: {
+      if (l_unlikely(isreadonly(hvalue(obj))))
+        luaG_runerror(L, "cannot modify a read only table");
       hvalue(obj)->metatable = mt;
       if (mt) {
         luaC_objbarrier(L, gcvalue(obj), mt);
